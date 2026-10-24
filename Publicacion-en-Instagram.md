@@ -2,6 +2,8 @@
 
 Desde la versión 0.6.0 cada pieza del paquete diario llega a Telegram con un botón **📸 Publicar en Instagram**. Al tocarlo, el bot pide confirmación; al confirmar, la pieza se publica en la cuenta y el mismo mensaje se actualiza con el enlace al post. Nada se publica sin dos toques explícitos del editor.
 
+> Desde la versión 0.8.0 el mismo botón puede publicar también en Threads y X: ver [Publicación en Threads y X](Publicacion-en-Threads-y-X).
+
 Una pieza es un carrusel con su caption:
 
 - **MLB:** una por juego (láminas de resultado, figuras y latinos), con identificador `1`, `2`… según el orden del paquete.
@@ -18,7 +20,7 @@ sequenceDiagram
     participant T as Telegram
     participant W as Relé (Cloudflare Worker)
     participant P as Workflow publicar.yml
-    participant B as Rama publicaciones
+    participant B as Rama temporal publicaciones-<run>
     participant I as Instagram
     R->>R: sube el paquete como artefacto
     R->>T: paquete + botón "Publicar" (pub:run:pieza)
@@ -50,7 +52,7 @@ Componentes:
 
 **El retraso del cron no afecta.** Los atrasos observados en GitHub Actions afectan a los disparos programados (`schedule`); los `workflow_dispatch` se ejecutan de inmediato.
 
-**Imágenes públicas desde el propio repositorio.** La API de Instagram no recibe archivos: descarga cada imagen desde una URL pública. Como el repositorio es público, el workflow sube los JPEG a la rama `publicaciones` y usa `raw.githubusercontent.com` con el SHA del commit en la URL (inmutable, sin problemas de caché). La rama se reescribe con un único commit en cada publicación, de modo que no acumula historial. Las imágenes son las mismas que se publican, así que exponerlas no revela nada.
+**Imágenes públicas desde el propio repositorio.** La API de Instagram no recibe archivos: descarga cada imagen desde una URL pública. Como el repositorio es público, el workflow sube los JPEG a una rama temporal `publicaciones-<run>` y usa `raw.githubusercontent.com` con el SHA del commit en la URL (inmutable, sin problemas de caché). La rama se borra al terminar la corrida, así que no se acumula nada y varias publicaciones pueden correr a la vez (desde la 0.16.1; antes era una sola rama `publicaciones` con una publicación a la vez, y GitHub cancelaba en silencio las que quedaban en cola). Las imágenes son las mismas que se publican, así que exponerlas no revela nada.
 
 **Confirmación en dos toques.** El primer toque solo cambia el mensaje a "¿Seguro?"; el segundo quita los botones antes de disparar el workflow, lo que impide una publicación doble por un toque repetido.
 
@@ -104,7 +106,7 @@ Para desactivar la publicación basta con borrar la variable o ponerla en `0`.
 - **Publicar:** tocar **📸 Publicar en Instagram**, revisar que sea la pieza correcta y tocar **✅ Sí, publicar**. En uno o dos minutos el mensaje muestra el enlace al post.
 - **Corregir antes de publicar:** si el caption necesita cambios, no usar el botón: publicar a mano con las láminas originales del paquete, como antes. La edición del caption desde Telegram queda como mejora futura.
 - **Piezas con alertas:** el mensaje del botón lo indica con "⚠️ con alertas". El botón funciona igual; la decisión es del editor.
-- **Publicar a mano desde GitHub:** Actions → **Publicar en Instagram** → *Run workflow*, con el número del run de resultados (aparece en su URL) y la pieza. Sin `message_id` no se actualiza ningún mensaje.
+- **Publicar a mano desde GitHub:** Actions → **Publicar en redes** → *Run workflow*, con el número del run de resultados (aparece en su URL) y la pieza. Sin `message_id` no se actualiza ningún mensaje.
 
 Fallas habituales y su significado (el mensaje de Telegram las indica y ofrece **🔁 Reintentar**):
 
@@ -119,6 +121,17 @@ Fallas habituales y su significado (el mensaje de Telegram las indica y ofrece *
 
 Nota: con el relé conectado, Telegram deja de entregar mensajes por `getUpdates`, por lo que `bpt telegram-chat` deja de funcionar. Para usarlo: `bpt telegram-webhook --quitar`, ejecutar el comando y volver a conectar el relé.
 
+## Historia del día
+
+Además de los carruseles, cada día con juegos llega una **historia** (1080×1920) con la cartelera de hoy de la MLB y la LVBP, en hora de Venezuela. La genera `historia.yml` y se publica por el mismo camino: botón **📲 Publicar historia en Instagram** → confirmación → relé → `publicar.yml`.
+
+- **Cuándo llega:** al terminar el primer workflow de resultados del día (`workflow_run`), así que no requiere otro disparo en cron-job.org. Si ese día no corrió ningún resultado (temporada regular de MLB, por ejemplo), la manda el cron de respaldo de las 07:43 de Santiago. Un segundo disparo el mismo día no la repite; lanzarla a mano desde Actions sí la regenera.
+- **Sin juegos, nada:** si no hay juegos de ninguna de las dos ligas no se dibuja la lámina ni llega mensaje a Telegram (el resumen del run lo dice).
+- **Qué muestra:** hora (o estado, si el juego se pospuso), enfrentamiento, fase y estado de la serie en postemporada MLB o récords en la LVBP, y abridores probables. Con muchos juegos la lámina pasa a filas compactas. El contenido queda dentro de las zonas seguras de las historias.
+- **Pieza "1":** dentro de un paquete de historia la única pieza tiene id `1`. Así el relé de Cloudflare no necesita cambios: su expresión ya acepta ese valor, y `publicar.yml` distingue la historia por el `formato` del paquete.
+- **API:** contenedor con `media_type=STORIES` y sin caption. Las historias no tienen caption con qué comparar, así que no hay chequeo de duplicado; el doble toque lo evita el relé, que quita los botones antes de disparar. El mensaje de Telegram queda con "✅ Historia publicada" y el enlace a las historias del perfil.
+- **Artefacto:** se guarda 7 días (la historia solo tiene sentido el mismo día).
+
 ## Seguridad
 
 | Secreto | Dónde vive | Riesgo si se filtra | Revocación |
@@ -132,8 +145,8 @@ Controles aplicados:
 
 - **El relé rechaza todo lo que no venga de Telegram** (cabecera secreta) y todo toque de un usuario distinto al `TELEGRAM_CHAT_ID`.
 - **Entradas validadas en tres puntos:** el relé solo acepta `pub|ok|no:<número>:<1-2 dígitos o jornada>`; el workflow vuelve a validar con expresiones regulares antes de usar las entradas, que además se pasan por variables de entorno y nunca interpoladas en scripts; y Python valida el identificador de la pieza.
-- **El workflow solo acepta runs de los workflows de resultados**, comprobando el nombre antes de descargar.
-- **Permisos acotados:** `publicar.yml` tiene `contents: write` (para la rama `publicaciones`) y `actions: read`; los workflows de resultados siguen con `contents: read`.
+- **El workflow solo acepta runs de los workflows de resultados o de la historia del día**, comprobando el nombre antes de descargar.
+- **Permisos acotados:** `publicar.yml` tiene `contents: write` (para la rama temporal de cada publicación) y `actions: read`; los workflows de resultados siguen con `contents: read`.
 - **El token de Instagram nunca aparece en registros:** los errores lo reemplazan por `<token>` (verificado por pruebas) y el token renovado se enmascara con `::add-mask::` antes de guardarlo.
 
 ## Límites conocidos
@@ -142,7 +155,7 @@ Controles aplicados:
 - **Solo JPEG, hasta 10 imágenes por carrusel**, todas recortadas según la proporción de la primera. Las láminas son 1080×1350 (4:5), dentro del rango aceptado.
 - **Caption de hasta 2.200 caracteres y 30 hashtags.** El validador del redactor alerta cuando el caption pasa de 1.200; el cliente comprueba el límite real antes de llamar a la API.
 - **Sin edición del caption desde Telegram.** Para corregir hay que publicar a mano.
-- **X todavía no.** La publicación en X (pago por uso) es el siguiente paso de esta fase; la estructura de `src/bpt/publicar/` está pensada para añadir otro destino.
+- **Threads y X:** desde la 0.8.0, en su propia página: [Publicación en Threads y X](Publicacion-en-Threads-y-X).
 
 ## Fuentes
 
@@ -150,3 +163,10 @@ Controles aplicados:
 - [Instagram Platform: refresh_access_token](https://developers.facebook.com/docs/instagram-platform/reference/refresh_access_token)
 - [Telegram Bot API: setWebhook y callback queries](https://core.telegram.org/bots/api#setwebhook)
 - [GitHub REST API: crear un evento workflow_dispatch](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)
+
+## Varias piezas seguidas y corridas canceladas (0.16.1)
+
+- **Se pueden aprobar varias piezas seguidas.** Cada corrida de "Publicar en redes" sube sus JPEG a su propia rama temporal y la borra al final, así que corren en paralelo. El grupo de concurrencia es `publicar-<run>-<pieza>-<redes>`: solo frena el doble toque de la misma pieza en las mismas redes.
+- **Por qué cambió.** Con un grupo único, GitHub deja una sola corrida en espera y cancela la anterior sin que arranque ningún paso. El 24-oct-2026 se aprobaron tres piezas en un minuto y la historia del día se quedó en "⏳ Publicando…" para siempre.
+- **Aviso de publicación cancelada** (`aviso-publicar.yml`). Si una corrida termina cancelada, por tiempo o sin poder arrancar, este workflow lee la pieza y el mensaje del título de la corrida (`Publicar · run … · pieza … · redes … · msg …`) y deja en Telegram el ❌ con "🔁 Reintentar". No avisa si otra corrida igual salió bien o sigue en marcha.
+- **Publicar a mano sin Telegram:** en Actions, "Publicar en redes" con el `run_id` del run que **tiene el paquete** (las reruns de "Historia del día" que dicen "ya salió" no generan artefacto) y `message_id` vacío.
